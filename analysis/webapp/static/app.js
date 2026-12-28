@@ -1196,6 +1196,15 @@ async function loadMap(meta) {
       if (resp.ok) await pollGeocodeStatus();
     });
 
+    document.getElementById("map-refresh-details-btn").addEventListener("click", async () => {
+      const resp = await fetch("/api/geocode/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_details: true }),
+      });
+      if (resp.ok) await pollGeocodeStatus();
+    });
+
     document.getElementById("fix-location-btn").addEventListener("click", fixSelectedLocation);
 
     document.getElementById("map-geocode-force").addEventListener("change", () => updateGeocodeButton(lastLocationsData));
@@ -1295,6 +1304,7 @@ async function pollGeocodeStatus() {
       await loadGeocodeFailures(); // ...and why anything left over still isn't
     }
     progressWrap.style.display = "none";
+    document.getElementById("map-refresh-details-btn").disabled = false;
     // A run that stopped early (rather than working through every
     // location) leaves an error here - surface it instead of silently
     // showing a partial result with no explanation.
@@ -1310,6 +1320,7 @@ async function pollGeocodeStatus() {
   errorNote.style.display = "none";
   btn.disabled = true;
   btn.textContent = "Geocoding…";
+  document.getElementById("map-refresh-details-btn").disabled = true;
   progressWrap.style.display = "flex";
   const pct = status.total ? Math.round((status.done / status.total) * 100) : 0;
   document.getElementById("map-geocode-fill").style.width = pct + "%";

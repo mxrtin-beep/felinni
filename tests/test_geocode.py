@@ -1164,3 +1164,55 @@ def test_geocode_locations_approximate_anchor_placement_has_unknown_place_type(t
         )
 
     assert result["Boelter 5800"]["place_type"] == "unknown"
+
+
+def test_refresh_place_details_updates_details_but_never_position_or_address(tmp_path):
+    cache_path = tmp_path / "cache.json"
+    overrides_path = tmp_path / "overrides.json"
+    cache_path.write_text(json.dumps({
+        "Cafe": {"lat": 1.0, "lon": 2.0, "display_name": "Old Cafe address", "city": "Old", "country": None,
+                 "neighbourhood": None, "state": None, "place_type": "unknown"},
+        "Nowhere": None,
+    }))
+    # A hand-fixed location: only lat/lon/display_name, no place details yet.
+    overrides_path.write_text(json.dumps({"Pier": {"lat": 34.0, "lon": -118.5, "display_name": "My fixed pier"}}))
+
+    reverse_calls = []
+    def fake_reverse(point, **kwargs):
+        reverse_calls.append(point)
+        result = _fake_result(lat=99.0, lon=99.0, city="Santa Monica", country="United States", state="California", osm_class="amenity", osm_type="cafe")
+        result.address = "A DIFFERENT address"
+        return result
+
+    fake_geolocator = MagicMock()
+    fake_geolocator.reverse.side_effect = fake_reverse
+    with patch("geopy.geocoders.Nominatim", return_value=fake_geolocator):
+        counts = geocode.refresh_place_details(
+            ["Cafe", "Pier", "Nowhere", "Unseen"], cache_path=cache_path, overrides_path=overrides_path, rate_limit_seconds=0,
+        )
+
+    assert counts == {"updated": 2, "skipped": 2, "failed": 0}
+    assert reverse_calls == [(1.0, 2.0), (34.0, -118.5)]
+    cache = json.loads(cache_path.read_text())
+    overrides = json.loads(overrides_path.read_text())
+    assert cache["Cafe"]["lat"] == 1.0 and cache["Cafe"]["lon"] == 2.0
+    assert cache["Cafe"]["display_name"] == "Old Cafe address"
+    assert (cache["Cafe"]["city"], cache["Cafe"]["country"], cache["Cafe"]["state"], cache["Cafe"]["place_type"]) == \
+        ("Santa Monica", "United States", "California", "commercial")
+    assert cache["Nowhere"] is None
+    assert overrides["Pier"]["display_name"] == "My fixed pier"
+    assert (overrides["Pier"]["lat"], overrides["Pier"]["lon"]) == (34.0, -118.5)
+    assert overrides["Pier"]["country"] == "United States"
+
+
+def test_refresh_place_details_leaves_entry_alone_when_lookup_fails(tmp_path):
+    cache_path = tmp_path / "cache.json"
+    original = {"lat": 1.0, "lon": 2.0, "display_name": "x", "city": "Keep", "country": "Keepland",
+                "neighbourhood": None, "state": None, "place_type": "residential"}
+    cache_path.write_text(json.dumps({"Home": original}))
+    fake_geolocator = MagicMock()
+    fake_geolocator.reverse.side_effect = TimeoutError("slow")
+    with patch("geopy.geocoders.Nominatim", return_value=fake_geolocator):
+        counts = geocode.refresh_place_details(["Home"], cache_path=cache_path, overrides_path=tmp_path / "o.json", rate_limit_seconds=0)
+    assert counts == {"updated": 0, "skipped": 0, "failed": 1}
+    assert json.loads(cache_path.read_text())["Home"] == original

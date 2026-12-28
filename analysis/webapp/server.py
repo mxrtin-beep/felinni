@@ -205,7 +205,7 @@ def locations_view():
     })
 
 
-def _run_geocode_job(force: bool = False):
+def _run_geocode_job(force: bool = False, refresh_details: bool = False):
     def on_progress(done, total):
         with _geocode_lock:
             GEOCODE_STATE["done"] = done
@@ -214,7 +214,10 @@ def _run_geocode_job(force: bool = False):
     try:
         unique_locations = DF["location"].dropna().unique().tolist()
         location_categories = DF.groupby("location")["category"].agg(lambda s: s.mode().iat[0]).to_dict()
-        geocode.geocode_locations(unique_locations, on_progress=on_progress, location_categories=location_categories, force=force)
+        if refresh_details:
+            geocode.refresh_place_details(unique_locations, on_progress=on_progress)
+        else:
+            geocode.geocode_locations(unique_locations, on_progress=on_progress, location_categories=location_categories, force=force)
     except Exception as e:
         with _geocode_lock:
             GEOCODE_STATE["error"] = str(e)
@@ -227,12 +230,16 @@ def _run_geocode_job(force: bool = False):
 def geocode_start():
     payload = request.get_json(force=True, silent=True) or {}
     force = bool(payload.get("force"))
+    # Re-derive place type/country/state/etc. for already-located places
+    # without moving any pin or touching any address (see
+    # felinni.geocode.refresh_place_details).
+    refresh_details = bool(payload.get("refresh_details"))
     with _geocode_lock:
         if GEOCODE_STATE["running"]:
             return jsonify({"error": "already running"}), 409
         GEOCODE_STATE.update({"running": True, "done": 0, "total": 0, "error": None})
-    threading.Thread(target=_run_geocode_job, args=(force,), daemon=True).start()
-    return jsonify({"started": True, "force": force})
+    threading.Thread(target=_run_geocode_job, args=(force, refresh_details), daemon=True).start()
+    return jsonify({"started": True, "force": force, "refresh_details": refresh_details})
 
 
 @app.get("/api/geocode/status")

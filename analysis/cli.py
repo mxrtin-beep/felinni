@@ -64,6 +64,12 @@ def main():
              "(useful when one came back wrong - e.g. --clear \"Santa Monica Pier\" \"B27 Terrace\")",
     )
 
+    p_geo.add_argument(
+        "--refresh-details", action="store_true",
+        help="Re-derive place type/country/state/city for already-geocoded locations from their saved "
+             "coordinates. Never changes a location's lat/lon or address, so manual fixes are kept.",
+    )
+
     args = parser.parse_args()
     df = ingest.load_events(args.events)
     if df.empty:
@@ -103,6 +109,15 @@ def main():
     elif args.command == "geocode":
         from felinni import geocode
         cache_path = args.cache or geocode.DEFAULT_CACHE_PATH
+        if args.refresh_details:
+            def on_refresh_progress(done, total):
+                print(f"\rRefreshing place details via Nominatim (~1/sec): {done}/{total}", end="", flush=True)
+
+            counts = geocode.refresh_place_details(
+                df["location"].dropna().unique().tolist(), cache_path=cache_path, on_progress=on_refresh_progress,
+            )
+            print(f"\nDone: {counts['updated']} updated, {counts['failed']} failed (left unchanged), {counts['skipped']} had no coordinates.")
+            return
         if args.clear:
             removed = geocode.clear_cache_entries(args.clear, cache_path=cache_path)
             print(f"Cleared {removed}/{len(args.clear)} cached entries for re-geocoding.")

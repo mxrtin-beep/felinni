@@ -206,6 +206,20 @@ def _classify_place(osm_class: str | None, osm_type: str | None) -> str:
     return _PLACE_TYPE_BY_CLASS.get(osm_class, "unknown")
 
 
+def _details_from_raw(raw: dict) -> dict:
+    """The structured place fields (city/country/neighbourhood/state/
+    place_type) from a Nominatim result's raw JSON - everything in a
+    cache entry except the coordinates and the display address."""
+    address = raw.get("address", {})
+    return {
+        "city": address.get("city") or address.get("town") or address.get("village") or address.get("municipality") or address.get("county"),
+        "country": address.get("country"),
+        "neighbourhood": address.get("suburb") or address.get("neighbourhood") or address.get("quarter") or address.get("city_district") or address.get("borough"),
+        "state": address.get("state"),
+        "place_type": _classify_place(raw.get("class"), raw.get("type")),
+    }
+
+
 def _load_json(path: Path) -> dict:
     if path.exists():
         return json.loads(path.read_text())
@@ -297,15 +311,7 @@ def geocode_one(query: str, user_agent: str = "felinni-calendar-analysis", timeo
         return None
 
     raw = result.raw or {} if hasattr(result, "raw") else {}
-    address = raw.get("address", {})
-    city = address.get("city") or address.get("town") or address.get("village") or address.get("municipality") or address.get("county")
-    neighbourhood = address.get("suburb") or address.get("neighbourhood") or address.get("quarter") or address.get("city_district") or address.get("borough")
-    return {
-        "lat": result.latitude, "lon": result.longitude, "display_name": result.address,
-        "city": city, "country": address.get("country"), "neighbourhood": neighbourhood,
-        "state": address.get("state"),
-        "place_type": _classify_place(raw.get("class"), raw.get("type")),
-    }
+    return {"lat": result.latitude, "lon": result.longitude, "display_name": result.address, **_details_from_raw(raw)}
 
 
 def clear_cache_entries(locations: list[str], cache_path: str | Path = DEFAULT_CACHE_PATH) -> int:
@@ -888,15 +894,7 @@ def geocode_locations(
             # grouping) rather than parsing the free-text display_name,
             # which reads inconsistently depending on what's near the venue.
             raw = result.raw or {} if hasattr(result, "raw") else {}
-            address = raw.get("address", {})
-            city = address.get("city") or address.get("town") or address.get("village") or address.get("municipality") or address.get("county")
-            neighbourhood = address.get("suburb") or address.get("neighbourhood") or address.get("quarter") or address.get("city_district") or address.get("borough")
-            cache[loc] = {
-                "lat": result.latitude, "lon": result.longitude, "display_name": result.address,
-                "city": city, "country": address.get("country"), "neighbourhood": neighbourhood,
-                "state": address.get("state"),
-                "place_type": _classify_place(raw.get("class"), raw.get("type")),
-            }
+            cache[loc] = {"lat": result.latitude, "lon": result.longitude, "display_name": result.address, **_details_from_raw(raw)}
             resolved_points.append((result.latitude, result.longitude))
             diagnostics.pop(loc, None)
             approximations.pop(loc, None)
@@ -929,3 +927,72 @@ def geocode_locations(
         time.sleep(rate_limit_seconds)
 
     return {loc: cache.get(loc) for loc in locations}
+
+
+def refresh_place_details(
+    locations: list[str],
+    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    overrides_path: str | Path = DEFAULT_OVERRIDES_PATH,
+    user_agent: str = "felinni-calendar-analysis",
+    rate_limit_seconds: float = 1.0,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    on_progress=None,
+) -> dict[str, int]:
+    """Re-derives place_type/country/state/city/neighbourhood for locations
+    that already have coordinates, WITHOUT touching their position or
+    address: `lat`, `lon` and `display_name` are never modified, so manual
+    fixes (saved in the overrides file) and previously-resolved addresses
+    stay exactly as they are. The coordinates are reverse-geocoded
+    (Nominatim `reverse`, building-level zoom) rather than the address
+    string re-searched, so this can't move a pin or pick a different match.
+
+    A location's entry is updated in whichever file it lives in (overrides
+    first, otherwise the cache); only the five detail fields are replaced,
+    and only when Nominatim answers - a timeout/no-match leaves the old
+    values untouched. Locations with no coordinates are skipped. Returns
+    {"updated": n, "skipped": n, "failed": n}."""
+    try:
+        from geopy.geocoders import Nominatim
+    except ImportError as e:
+        raise ImportError("refresh_place_details requires geopy: pip install geopy") from e
+
+    cache_path, overrides_path = Path(cache_path), Path(overrides_path)
+    cache = _load_cache(cache_path)
+    overrides = _load_json(overrides_path)
+
+    def _has_coords(entry) -> bool:
+        return isinstance(entry, dict) and isinstance(entry.get("lat"), (int, float)) and isinstance(entry.get("lon"), (int, float))
+
+    targets = []
+    skipped = 0
+    for loc in dict.fromkeys(locations):
+        if not loc:
+            continue
+        if _has_coords(overrides.get(loc)):
+            targets.append((loc, overrides))
+        elif _has_coords(cache.get(loc)):
+            targets.append((loc, cache))
+        else:
+            skipped += 1
+
+    geolocator = Nominatim(user_agent=user_agent, timeout=timeout)
+    updated = failed = 0
+    if on_progress:
+        on_progress(0, len(targets))
+    for i, (loc, store) in enumerate(targets):
+        entry = store[loc]
+        try:
+            result = geolocator.reverse((entry["lat"], entry["lon"]), addressdetails=True, zoom=18, exactly_one=True)
+        except Exception:
+            result = None
+        raw = (getattr(result, "raw", None) or {}) if result else {}
+        if raw.get("address"):
+            entry.update(_details_from_raw(raw))
+            _save_json(overrides_path, overrides) if store is overrides else _save_cache(cache_path, cache)
+            updated += 1
+        else:
+            failed += 1
+        if on_progress:
+            on_progress(i + 1, len(targets))
+        time.sleep(rate_limit_seconds)
+    return {"updated": updated, "skipped": skipped, "failed": failed}
