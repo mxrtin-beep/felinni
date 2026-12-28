@@ -1150,6 +1150,26 @@ function buildMapColorScheme(mode, locations) {
       legend: Object.entries(colorMap).map(([label, cssVarName]) => ({ label, color: color(cssVarName) })),
     };
   }
+  if (mode === "first_year" || mode === "last_year") {
+    // Sequential ramp rather than categorical colors: older years light,
+    // recent years dark, so "when" reads at a glance.
+    const years = locations.map(l => l[mode]).filter(y => y != null);
+    const minYear = Math.min(...years), maxYear = Math.max(...years);
+    const yearColor = y => {
+      const t = maxYear === minYear ? 1 : (y - minYear) / (maxYear - minYear);
+      const lerp = (a, b) => Math.round(a + (b - a) * t);
+      return `rgb(${lerp(219, 29)}, ${lerp(234, 78)}, ${lerp(254, 216)})`;
+    };
+    const span = maxYear - minYear + 1;
+    const step = Math.max(1, Math.ceil(span / 8));
+    const legendYears = [];
+    for (let y = minYear; y <= maxYear; y += step) legendYears.push(y);
+    if (years.length && legendYears[legendYears.length - 1] !== maxYear) legendYears.push(maxYear);
+    return {
+      getColor: loc => loc[mode] != null ? yearColor(loc[mode]) : color("--text-muted"),
+      legend: years.length ? legendYears.map(y => ({ label: String(y), color: yearColor(y) })) : [],
+    };
+  }
   // Default: category (unchanged from before this was generalized) -
   // categoryColors is shared with every other tab's category coloring.
   const categories = [...new Set(locations.flatMap(l => l.categories || []))].sort();

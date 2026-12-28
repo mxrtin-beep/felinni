@@ -190,6 +190,10 @@ def locations_view():
     freq["place_type"] = freq["location"].map(lambda loc: (cache.get(loc) or {}).get("place_type") or "unknown")
     freq["country"] = freq["location"].map(lambda loc: (cache.get(loc) or {}).get("country"))
     freq["state"] = freq["location"].map(lambda loc: (cache.get(loc) or {}).get("state"))
+    # Year first/last visited (within the filters above), for the "color by"
+    # dropdown's year-based modes.
+    freq["first_year"] = freq["first_seen"].dt.year
+    freq["last_year"] = freq["last_seen"].dt.year
     titles_by_location = _location_titles(events)
     freq["titles"] = freq["location"].map(lambda loc: titles_by_location.get(loc, []))
     geocoded = freq.dropna(subset=["lat", "lon"])
