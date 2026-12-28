@@ -211,7 +211,6 @@ def visits_by_region(df: pd.DataFrame, coords: dict[str, dict | None]) -> pd.Dat
         first_seen=("start", "min"),
         last_seen=("start", "max"),
         n_locations=("location", "nunique"),
-        last_seen=("start", "max"),
     ).sort_values("visits", ascending=False)
 
 
